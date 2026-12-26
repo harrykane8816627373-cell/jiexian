@@ -33,10 +33,11 @@
     return gap;
   }
 
-  function residuals(records, points, add, limit = Infinity) {
+  function residuals(records, points, add, limit = Infinity, active) {
     let cost = 0;
     const firstSide = add && {}, secondSide = add && {};
-    for (const { kind, vertices, distance } of records) {
+    for (const record of records) {
+      const { kind, vertices, distance } = record;
       const i = vertices[0], j = vertices[1];
       const a = points[i], b = points[j];
       let deficit;
@@ -88,6 +89,7 @@
           add(deficit, normal, terms);
         }
       }
+      if (active) active.push(record);
       cost += deficit * deficit;
       if (cost >= limit) break;
     }
@@ -97,9 +99,11 @@
   // Store the lower triangle contiguously. Row i has i + 1 entries.
   const rowStart = (i) => i * (i + 1) / 2;
 
-  function solvePositiveDefinite(lower, right, damping) {
-    const n = right.length;
-    const first = new Int32Array(n);
+  function solvePositiveDefinite({ matrix, right: rhs }, damping, { lower, right, first }) {
+    const n = rhs.length;
+    // Factor in scratch space so the undamped system survives rejected steps.
+    lower.set(matrix);
+    right.set(rhs);
     for (let i = 0; i < n; i++) {
       const row = rowStart(i);
       // Cholesky cannot fill entries to the left of a row's first nonzero.
@@ -130,66 +134,73 @@
       // Only rows sharing a coordinate have a nonzero dot product. Accumulate
       // each column's outer product in the original coordinate order.
       const columns = new Array(coordinateCount);
-      records.forEach(({ deficit, terms }, row) => {
+      records.forEach(({ deficit, support, values }, row) => {
         right[row] = deficit;
-        for (const [i, value] of terms) (columns[i] ??= []).push([row, value]);
+        for (let j = 0; j < support.length; j++) (columns[support[j]] ??= []).push(row, values[j]);
       });
       for (const column of columns) {
         if (!column) continue;
-        for (let a = 0; a < column.length; a++) {
-          const [row, value] = column[a];
-          const offset = rowStart(row);
-          for (let b = 0; b <= a; b++) matrix[offset + column[b][0]] += value * column[b][1];
+        for (let a = 0; a < column.length; a += 2) {
+          const offset = rowStart(column[a]), value = column[a + 1];
+          for (let b = 0; b <= a; b += 2) matrix[offset + column[b]] += value * column[b + 1];
         }
       }
       return { matrix, right };
     }
     const local = new Int32Array(coordinateCount);
     controls.forEach((i, column) => { local[i] = column; });
-    for (const { deficit, terms } of records) {
-      for (let aIndex = 0; aIndex < terms.length; aIndex++) {
-        const [i, a] = terms[aIndex];
-        const j = local[i];
+    for (const { deficit, support, values } of records) {
+      for (let aIndex = 0; aIndex < support.length; aIndex++) {
+        const j = local[support[aIndex]], a = values[aIndex];
         const row = rowStart(j);
         right[j] += a * deficit;
         matrix[row + j] += a * a;
         // Each pair contributes to just one entry in the stored triangle.
         for (let bIndex = 0; bIndex < aIndex; bIndex++) {
-          const [other, b] = terms[bIndex];
-          const k = local[other];
+          const k = local[support[bIndex]];
           const entry = j > k ? row + k : rowStart(k) + j;
-          matrix[entry] += a * b;
+          matrix[entry] += a * values[bIndex];
         }
       }
     }
     return { matrix, right };
   }
 
-  function buildDampedSystem(rows, frozen) {
+  function excludeFrozen(rows, frozen) {
     const active = [];
-    for (const { deficit, terms } of rows) {
-      const movable = [], support = [];
-      for (const term of terms) {
-        const [i, value] = term;
-        if (frozen[i] || value === 0) continue;
-        movable.push(term);
-        support.push(i);
+    for (const row of rows) {
+      const { support, values } = row;
+      let first = 0;
+      while (first < support.length && !frozen[support[first]]) first++;
+      if (first === support.length) {
+        active.push(row);
+        continue;
       }
-      if (support.length) active.push({ deficit, terms: movable, support });
+      const kept = { deficit: row.deficit, support: support.slice(0, first), values: values.slice(0, first) };
+      for (let j = first + 1; j < support.length; j++) {
+        if (frozen[support[j]]) continue;
+        kept.support.push(support[j]);
+        kept.values.push(values[j]);
+      }
+      if (kept.support.length) active.push(kept);
     }
-    // Rows in different components share no free coordinates, so the normal equations decouple.
-    return globalThis.JiexianSolverGeometry.components(active, frozen.length).map(({ controls, records }) =>
-      ({ controls, records, ...buildNormalEquations(controls, records, frozen.length) }));
+    return active;
   }
 
-  function dampedStep(blocks, size, damping, reuse) {
-    const delta = new Float64Array(size);
-    for (const { controls, records, matrix, right } of blocks) {
-      const solution = solvePositiveDefinite(reuse ? matrix.slice() : matrix,
-        reuse ? right.slice() : right, damping);
+  function buildDampedSystem(rows, size) {
+    // Rows in different components share no free coordinates, so the normal equations decouple.
+    return globalThis.JiexianSolverGeometry.components(rows, size).map(({ controls, records }) =>
+      ({ controls, records, ...buildNormalEquations(controls, records, size) }));
+  }
+
+  function dampedStep(blocks, damping, scratch) {
+    const delta = scratch.delta.fill(0);
+    for (const block of blocks) {
+      const { controls, records } = block;
+      const solution = solvePositiveDefinite(block, damping, scratch);
       if (records.length < controls.length) {
-        records.forEach(({ terms }, row) => {
-          for (const [i, value] of terms) delta[i] += value * solution[row];
+        records.forEach(({ support, values }, row) => {
+          for (let j = 0; j < support.length; j++) delta[support[j]] += values[j] * solution[row];
         });
       } else {
         controls.forEach((i, column) => { delta[i] = solution[column]; });
@@ -200,27 +211,40 @@
 
   function improve(level, records, obstacles, start, iterations = 110) {
     const count = start.length, n = count * 2;
-    const fixed = Uint8Array.from({ length: n }, (_, i) => Number(level.ownership[Math.floor(i / 2)] === -1));
-    let points = [...start, ...obstacles];
+    const scratch = { lower: new Float64Array(rowStart(n)), right: new Float64Array(n),
+      first: new Int32Array(n), delta: new Float64Array(n) };
+    const frozen = new Uint8Array(n);
+    const [[left, right], [top, bottom]] = board;
+    let points = [...g.copy(start), ...obstacles], trial = [...g.copy(start), ...obstacles];
     let damping = .2;
+    const active = [];
     let rows, cost, system;
+    function addRow(deficit, [x, y], terms) {
+      const support = [], values = [];
+      // Keep coordinate order stable for factorization and skip zero entries
+      // before finding connected components, including fixed nodes and disks.
+      for (const [node, factor] of terms.sort((a, b) => a[0] - b[0])) {
+        if (node >= count || level.ownership[node] === -1) continue;
+        const dx = factor * x, dy = factor * y;
+        if (dx !== 0) { support.push(2 * node); values.push(dx); }
+        if (dy !== 0) { support.push(2 * node + 1); values.push(dy); }
+      }
+      if (support.length) rows.push({ deficit, support, values });
+    }
     for (let i = 0; i < iterations; i++) {
       // Rejecting a step changes damping while keeping the current normal equations valid.
       if (!rows) {
         rows = [];
-        cost = residuals(records, points, (deficit, [x, y], terms) => {
-          const row = [];
-          for (const [node, factor] of terms.sort(([a], [b]) => a - b)) {
-            if (node < count) row.push([2 * node, factor * x], [2 * node + 1, factor * y]);
-          }
-          rows.push({ deficit, terms: row });
-        });
+        // Accepted trials were scored against every constraint. Only positive
+        // deficits contribute derivative rows, in their original order.
+        cost = residuals(i ? active : records, points, addRow);
         if (cost < 1 && !g.evaluate(level, points.slice(0, count)).count) return { points: points.slice(0, count), count: 0 };
-        system = buildDampedSystem(rows, fixed);
+        if (!rows.length) break;
+        system = buildDampedSystem(rows, n);
       }
       // Freeze directions pointing out of the board at its boundary.
-      const frozen = fixed.slice();
-      let delta = dampedStep(system, n, damping, true);
+      frozen.fill(0);
+      const delta = dampedStep(system, damping, scratch);
       for (let pass = 0; pass < 3; pass++) {
         let blocked = false;
         for (let j = 0; j < n; j++) {
@@ -232,13 +256,19 @@
           }
         }
         if (!blocked) break;
-        delta = dampedStep(buildDampedSystem(rows, frozen), n, damping, false);
+        dampedStep(buildDampedSystem(excludeFrozen(rows, frozen), n), damping, scratch);
       }
-      const gain = Math.min(1, 42 / Math.max(1, ...delta.map(Math.abs)));
-      const trial = [...points.slice(0, count).map((point, i) => fixed[i * 2] ? point : point.map((value, axis) =>
-        g.clamp(value + gain * delta[i * 2 + axis], ...board[axis]))), ...obstacles];
-      if (residuals(records, trial, undefined, cost - 1e-8) < cost - 1e-8) {
-        points = trial;
+      let peak = 1;
+      for (let j = 0; j < n; j++) peak = Math.max(peak, Math.abs(delta[j]));
+      const gain = Math.min(1, 42 / peak);
+      for (let j = 0; j < count; j++) {
+        if (level.ownership[j] === -1) continue;
+        trial[j][0] = g.clamp(points[j][0] + gain * delta[2 * j], left, right);
+        trial[j][1] = g.clamp(points[j][1] + gain * delta[2 * j + 1], top, bottom);
+      }
+      active.length = 0;
+      if (residuals(records, trial, undefined, cost - 1e-8, active) < cost - 1e-8) {
+        [points, trial] = [trial, points];
         rows = undefined;
         damping = Math.max(1e-5, damping / 2);
       } else {
@@ -297,12 +327,15 @@
     });
   }
 
-  function fitDrawing(drawing, extent, bounds) {
-    return drawing.map((point) => point.map((value, axis) => {
+  function fitDrawing(drawing, extent, bounds, points = drawing.map(() => [0, 0])) {
+    for (let axis = 0; axis < 2; axis++) {
       const [a, b] = extent[axis], [lo, hi] = bounds[axis];
-      if (a === b) return (lo + hi) / 2;
-      return value === b ? hi : lo + (hi - lo) * (value - a) / (b - a);
-    }));
+      for (let i = 0; i < drawing.length; i++) {
+        const value = drawing[i][axis];
+        points[i][axis] = a === b ? (lo + hi) / 2 : value === b ? hi : lo + (hi - lo) * (value - a) / (b - a);
+      }
+    }
+    return points;
   }
 
   function attachmentSide(a, b, [x, y]) {
@@ -556,18 +589,32 @@
 
   function bandSeeds(drawings, frames, records, obstacles, perDrawing = 8) {
     const starts = [];
+    if (!drawings.length || !frames.length) return starts;
+    const count = drawings[0].length;
+    const trial = [...drawings[0].map(() => [0, 0]), ...obstacles];
+    // A subset of nonnegative residuals is a lower bound. Screen each strip
+    // against nearby disks before scoring all the node pairs and edges.
+    const contacts = records.filter(({ vertices }) => vertices[vertices.length - 1] >= count);
+    const strips = frames.map((frame) => ({
+      frame,
+      nearby: contacts.filter(({ vertices, distance }) => {
+        const point = trial[vertices[vertices.length - 1]];
+        return frame.every(([lo, hi], axis) => point[axis] >= lo - distance - .15 && point[axis] <= hi + distance + .15);
+      }),
+    }));
     for (const drawing of drawings) {
       const ranked = [];
       for (const angle of bandAngles) {
         for (const reflected of [false, true]) {
           const shape = orientDrawing(drawing, angle, reflected);
           const extent = drawingBounds(shape);
-          for (const frame of frames) {
-            const points = fitDrawing(shape, extent, frame);
+          for (const { frame, nearby } of strips) {
+            fitDrawing(shape, extent, frame, trial);
             const limit = ranked[perDrawing - 1]?.cost ?? Infinity;
-            const cost = residuals(records, [...points, ...obstacles], undefined, limit);
+            if (limit < Infinity && residuals(nearby, trial, undefined, limit) >= limit) continue;
+            const cost = residuals(records, trial, undefined, limit);
             if (cost >= limit) continue;
-            ranked.push({ points, cost });
+            ranked.push({ points: g.copy(trial.slice(0, count)), cost });
             ranked.sort((a, b) => a.cost - b.cost);
             if (ranked.length > perDrawing) ranked.pop();
           }

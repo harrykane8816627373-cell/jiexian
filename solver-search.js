@@ -41,9 +41,11 @@
     const crossings = reembed ? initial.filter(({ kind }) => kind === 'crossing') : [];
     const crowded = reembed && (crossings.length >= 5 || initial.length >= puzzle.points.length);
     if (crowded && problem?.status === 'ready') {
-      // Several crossed wires can trap repairs that start from the current layout.
-      const corridor = relaxation?.findCorridor(puzzle, crossings, candidate, current);
-      if (corridor) return corridor;
+      // Try a separating cycle as soon as a single corridor fails. Both
+      // constructions depend on the original drawing, not later repair seeds.
+      const embedded = relaxation?.findCorridor(puzzle, crossings, candidate, current) ??
+        relaxation?.reembedFaces?.(puzzle, crossings, current);
+      if (embedded) return embedded;
     }
     const relax = relaxation?.repair;
     const previousSeed = candidate;
@@ -71,10 +73,6 @@
       if (relaxContacts && candidate !== current && candidate !== previousSeed && fewest <= 3) {
         const polished = relax(puzzle, problem, { starts: [candidate], reembed: false, restarts: 12, offer });
         if (polished) return polished;
-      }
-      if (crowded) {
-        const embedded = relaxation?.reembedFaces?.(puzzle, crossings, current);
-        if (embedded) return embedded;
       }
     }
     return problem?.status === 'ready' ? { status: 'ready', problem, candidate } : problem ?? { status: 'local' };

@@ -60,9 +60,14 @@
 
   function shortenLayout(level, initial, lower) {
     let state = contraction(level, initial), points = g.positions(level, state), length = g.totalLength(level, points);
-    function tryState(trial) {
-      const placed = g.positions(level, trial), cost = g.totalLength(level, placed);
-      if (cost >= length - 1e-8 || g.evaluate(level, placed).count) return false;
+    let clear = !g.countConflicts(level, points);
+    function tryState(trial, changed) {
+      const placed = changed === undefined ? g.positions(level, trial) : points.slice();
+      if (changed !== undefined) g.placeControl(level, level.controls[changed], trial[changed], placed);
+      const cost = g.totalLength(level, placed);
+      // Unaffected constraints stay satisfied only when the base layout is legal.
+      if (cost >= length - 1e-8 || g.countConflicts(level, placed, clear ? changed : undefined)) return false;
+      clear = true;
       state = trial;
       points = placed;
       length = cost;
@@ -86,7 +91,7 @@
           for (const direction of proposals) {
             const trial = state.slice();
             trial[i] = shifted(i, direction);
-            if (tryState(trial)) {
+            if (tryState(trial, i)) {
               advanced = true;
               break;
             }

@@ -140,62 +140,79 @@
     const badEdges = new Set();
     const badNodes = new Set();
     const badObstacles = new Set();
-    const { nodes: nodeSpacing, nodeEdge, spacing, obstacleGap } = clearances(level);
-    let count = 0;
     const markEdge = (i) => {
       badEdges.add(i);
       level.edges[i].forEach((n) => badNodes.add(n));
     };
-    points.forEach((p, i) => {
-      for (let j = 0; j < i; j++) {
+    const count = countConflicts(level, points, undefined, { badEdges, badNodes, badObstacles, markEdge, onConflict });
+    return { count, badEdges, badNodes, badObstacles };
+  }
+
+  // With a control index, count only constraints touching one of its members.
+  // A pair with two moving sides still counts once, in the usual index order.
+  function countConflicts(level, points, changed, report) {
+    const { nodes: nodeSpacing, nodeEdge, spacing, obstacleGap } = clearances(level);
+    const { edges, obstacles, ownership } = level;
+    const members = changed === undefined ? null : level.controls[changed].members;
+    let count = 0;
+    for (let n = 0; n < (members ?? points).length; n++) {
+      const i = members ? members[n] : n, p = points[i];
+      for (let j = 0; j < (members ? points.length : i); j++) {
+        if (members && j >= i && ownership[j] === changed) continue;
         if (cappedDistance(p, points[j], nodeSpacing) >= nodeSpacing) continue;
-        badNodes.add(i);
-        badNodes.add(j);
-        onConflict?.([i, j], 'nodes');
+        report?.badNodes.add(i);
+        report?.badNodes.add(j);
+        report?.onConflict?.([i, j], 'nodes');
         count++;
       }
-      level.obstacles.forEach(({ center, r }, j) => {
+      for (let j = 0; j < obstacles.length; j++) {
+        const { center, r } = obstacles[j];
         const limit = r + spacing + obstacleGap;
-        if (cappedDistance(p, center, limit) >= limit) return;
-        badNodes.add(i);
-        badObstacles.add(j);
-        onConflict?.([i], 'node-obstacle', j);
+        if (cappedDistance(p, center, limit) >= limit) continue;
+        report?.badNodes.add(i);
+        report?.badObstacles.add(j);
+        report?.onConflict?.([i], 'node-obstacle', j);
         count++;
-      });
-    });
-    level.edges.forEach(([i, j], edge) => {
+      }
+    }
+    for (let edge = 0; edge < edges.length; edge++) {
+      const [i, j] = edges[edge];
       const a = points[i];
       const b = points[j];
       const bounds = segmentBounds(a, b);
-      if (cappedDistance(a, b, nodeSpacing) < nodeSpacing) badEdges.add(edge);
-      points.forEach((p, k) => {
-        if (k === i || k === j || !nearSegmentBounds(p, bounds, nodeEdge) || distanceToSegment(p, a, b) >= nodeEdge) return;
-        badNodes.add(k);
-        markEdge(edge);
-        onConflict?.([i, j, k], 'node-edge');
-        count++;
-      });
-      level.obstacles.forEach(({ center, r }, k) => {
-        const limit = r + obstacleGap;
-        if (!nearSegmentBounds(center, bounds, limit) || distanceToSegment(center, a, b) >= limit) return;
-        badObstacles.add(k);
-        markEdge(edge);
-        onConflict?.([i, j], 'edge-obstacle', k);
-        count++;
-      });
-      // Collinear overlap involves a nonincident node on an edge, covered above.
-      for (let other = 0; other < edge; other++) {
-        const [k, l] = level.edges[other];
-        if (i === k || i === l || j === k || j === l) continue;
-        const [c, d] = [points[k], points[l]];
-        if (!segmentsCross(a, b, c, d)) continue;
-        markEdge(edge);
-        markEdge(other);
-        onConflict?.([i, j, k, l], 'crossing');
+      const moving = !members || ownership[i] === changed || ownership[j] === changed;
+      if (report && cappedDistance(a, b, nodeSpacing) < nodeSpacing) report.badEdges.add(edge);
+      for (let n = 0; n < (moving ? points : members).length; n++) {
+        const k = moving ? n : members[n], p = points[k];
+        if (k === i || k === j || !nearSegmentBounds(p, bounds, nodeEdge) || distanceToSegment(p, a, b) >= nodeEdge) continue;
+        report?.badNodes.add(k);
+        report?.markEdge(edge);
+        report?.onConflict?.([i, j, k], 'node-edge');
         count++;
       }
-    });
-    return { count, badEdges, badNodes, badObstacles };
+      if (!moving) continue;
+      for (let k = 0; k < obstacles.length; k++) {
+        const { center, r } = obstacles[k];
+        const limit = r + obstacleGap;
+        if (!nearSegmentBounds(center, bounds, limit) || distanceToSegment(center, a, b) >= limit) continue;
+        report?.badObstacles.add(k);
+        report?.markEdge(edge);
+        report?.onConflict?.([i, j], 'edge-obstacle', k);
+        count++;
+      }
+      // Collinear overlap involves a nonincident node on an edge, covered above.
+      for (let other = 0; other < (members ? edges.length : edge); other++) {
+        const [k, l] = edges[other];
+        if (members && other >= edge && (ownership[k] === changed || ownership[l] === changed)) continue;
+        if (i === k || i === l || j === k || j === l) continue;
+        if (!segmentsCross(a, b, points[k], points[l])) continue;
+        report?.markEdge(edge);
+        report?.markEdge(other);
+        report?.onConflict?.([i, j, k, l], 'crossing');
+        count++;
+      }
+    }
+    return count;
   }
 
   function mixValue(control, from, to, amount) {
@@ -214,7 +231,7 @@
   const readableHalfAngle = Math.sin(13 * Math.PI / 180);
   const offsetDirections = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
-  function layoutPenalty(level, points) {
+  function layoutPenalty(level, points, limit = Infinity) {
     let penalty = 0;
     let largest = 0;
     const addGap = (ratio) => {
@@ -223,34 +240,39 @@
       penalty += cost;
       largest = Math.max(largest, cost);
     };
+    for (let i = 0; i < points.length; i++) {
+      for (let j = 0; j < i; j++) addGap(cappedDistance(points[i], points[j], readableNodeGap) / readableNodeGap);
+    }
+    // Both the sum and the worst gap can only increase as we scan the board.
+    if (penalty + 3 * largest > limit) return Infinity;
     const directions = points.map(() => []);
-    points.forEach((point, i) => {
-      for (let j = 0; j < i; j++) addGap(cappedDistance(point, points[j], readableNodeGap) / readableNodeGap);
-    });
-    level.edges.forEach(([i, j]) => {
+    for (const [i, j] of level.edges) {
       const a = points[i];
       const b = points[j];
       const bounds = segmentBounds(a, b);
-      points.forEach((point, k) => {
+      for (let k = 0; k < points.length; k++) {
+        const point = points[k];
         if (k !== i && k !== j && nearSegmentBounds(point, bounds, readableLineGap)) {
           addGap(distanceToSegment(point, a, b) / readableLineGap);
         }
-      });
+      }
+      if (penalty + 3 * largest > limit) return Infinity;
       const length = distance(a, b);
-      if (!length) return;
+      if (!length) continue;
       const dx = (b[0] - a[0]) / length;
       const dy = (b[1] - a[1]) / length;
       directions[i].push([dx, dy]);
       directions[j].push([-dx, -dy]);
-    });
+    }
     for (const rays of directions) {
-      rays.forEach(([x, y], i) => {
+      for (let i = 0; i < rays.length; i++) {
+        const [x, y] = rays[i];
         for (let j = 0; j < i; j++) {
           const [u, v] = rays[j];
-          const halfSine = Math.min(1, Math.hypot(x - u, y - v) / 2);
-          addGap(halfSine / readableHalfAngle);
+          if (Math.abs(x - u) >= 2 * readableHalfAngle || Math.abs(y - v) >= 2 * readableHalfAngle) continue;
+          addGap(Math.hypot(x - u, y - v) / 2 / readableHalfAngle);
         }
-      });
+      }
     }
     return penalty + 3 * largest;
   }
@@ -265,36 +287,45 @@
 
   function spreadLayout(level, start, startPenalty) {
     const goal = copy(start);
+    const points = positions(level, goal);
+    let clear = !countConflicts(level, points);
     let penalty = startPenalty;
     for (const step of [64, 32, 16, 8]) {
       for (const [i, control] of level.controls.entries()) {
         if (penalty <= eps) return goal;
         let best = goal[i];
         for (const value of nearbyValues(control, best, step)) {
-          goal[i] = value;
-          const points = positions(level, goal);
-          const cost = layoutPenalty(level, points);
-          if (cost >= penalty - eps || evaluate(level, points).count) continue;
+          placeControl(level, control, value, points);
+          if (countConflicts(level, points, clear ? i : undefined)) continue;
+          const cost = layoutPenalty(level, points, penalty - eps);
+          if (cost >= penalty - eps) continue;
           best = value;
           penalty = cost;
+          clear = true;
         }
         goal[i] = best;
+        placeControl(level, control, best, points);
       }
     }
     return goal;
   }
 
   function keepPlayerPositions(level, state, goal) {
-    const maximumPenalty = layoutPenalty(level, positions(level, goal)) + eps;
+    const points = positions(level, goal);
+    const maximumPenalty = layoutPenalty(level, points) + eps;
+    let clear = !countConflicts(level, points);
     for (const [i, control] of level.controls.entries()) {
       const from = goal[i];
       if (moveDistance(control, from, state[i]) < eps) continue;
       for (const fraction of [1, .5, .25]) {
-        goal[i] = mixValue(control, from, state[i], fraction);
-        const points = positions(level, goal);
-        if (layoutPenalty(level, points) <= maximumPenalty && !evaluate(level, points).count) break;
-        goal[i] = from;
+        const value = mixValue(control, from, state[i], fraction);
+        placeControl(level, control, value, points);
+        if (countConflicts(level, points, clear ? i : undefined) || layoutPenalty(level, points, maximumPenalty) > maximumPenalty) continue;
+        goal[i] = value;
+        clear = true;
+        break;
       }
+      placeControl(level, control, goal[i], points);
     }
   }
 
@@ -336,30 +367,34 @@
   }
 
   function planTo(level, state, goal) {
-    const pending = level.controls.map((_, i) => i);
-    const current = copy(state);
+    const pending = level.controls.map((_, i) => i)
+      .filter((i) => state[i].some((coordinate, axis) => coordinate !== goal[i][axis]));
+    if (!pending.length) return [];
+    const points = positions(level, state);
+    let total = countConflicts(level, points);
     const moves = [];
     while (pending.length) {
       let best;
       for (const i of pending) {
-        if (current[i].every((coordinate, axis) => coordinate === goal[i][axis])) continue;
-        const length = moveDistance(level.controls[i], current[i], goal[i]);
-        const trial = [...current];
-        trial[i] = goal[i];
-        const remaining = evaluate(level, positions(level, trial)).count;
+        const control = level.controls[i];
+        const length = moveDistance(control, state[i], goal[i]);
+        const unchanged = total - countConflicts(level, points, i);
+        placeControl(level, control, goal[i], points);
+        const remaining = unchanged + countConflicts(level, points, i);
+        placeControl(level, control, state[i], points);
         if (!best || remaining < best.remaining || (remaining === best.remaining && length < best.length)) {
           best = { index: i, value: goal[i], length, remaining };
         }
       }
-      if (!best) break;
       moves.push(best);
-      current[best.index] = best.value;
+      total = best.remaining;
+      placeControl(level, level.controls[best.index], best.value, points);
       pending.splice(pending.indexOf(best.index), 1);
     }
     return moves;
   }
 
   globalThis.Jiexian = { width, height, radius, margin, clamp, copy, distance, distanceToSegment,
-    positions, placeControl, normalize, dragValue, evaluate, mixValue, moveDistance, solve, planTo, totalLength, lengthChallenge, createLevel, cycle, free, mirror, rotor, rail,
+    positions, placeControl, normalize, dragValue, evaluate, countConflicts, mixValue, moveDistance, solve, planTo, totalLength, lengthChallenge, createLevel, cycle, free, mirror, rotor, rail,
     trackPosition, interpolate, layoutPenalty, clearances, segmentsCross };
 })();

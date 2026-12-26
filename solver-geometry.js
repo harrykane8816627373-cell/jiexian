@@ -165,7 +165,9 @@
   }
 
   function components(records, count) {
-    const parent = Int32Array.from({ length: count }, (_, i) => i);
+    if (!records.length) return [];
+    const parent = new Int32Array(count);
+    for (let i = 0; i < count; i++) parent[i] = i;
     const root = (i) => {
       while (parent[i] !== i) {
         parent[i] = parent[parent[i]];
@@ -177,16 +179,24 @@
       const first = root(support[0]);
       for (let i = 1; i < support.length; i++) parent[root(support[i])] = first;
     }
-    const groups = new Map();
+    // Each coordinate belongs to one component. One shared bitmap preserves
+    // first-appearance order without allocating a Set for every small block.
+    const seen = new Uint8Array(count), byRoot = new Array(count), groups = [];
     for (const record of records) {
       const i = root(record.support[0]);
-      let part = groups.get(i);
-      if (!part) groups.set(i, part = { controls: new Set(), records: [] });
-      for (const index of record.support) part.controls.add(index);
+      let part = byRoot[i];
+      if (!part) {
+        part = byRoot[i] = { controls: [], records: [] };
+        groups.push(part);
+      }
+      for (const index of record.support) {
+        if (seen[index]) continue;
+        seen[index] = 1;
+        part.controls.push(index);
+      }
       part.records.push(record);
     }
-    return [...groups.values()].map(({ controls, records }) => ({ controls: [...controls], records }))
-      .sort((a, b) => a.controls.length - b.controls.length || a.records.length - b.records.length);
+    return groups.sort((a, b) => a.controls.length - b.controls.length || a.records.length - b.records.length);
   }
 
   function solveTrackComponents(parts, rails, tracks, spacing, points, owners) {

@@ -336,10 +336,14 @@ test('wire 19–12 packs an interrupted corridor before local restarts', (t) => 
 
 test('perturbed dense corridors solve without the algebraic fallback', async (t) => {
   for (const name of recoveryCases) {
-    await t.test(name, () => {
+    await t.test(name, (t) => {
       const { puzzle } = puzzles.solveDraft(extremeDraft(g, name));
       assert.ok(puzzle);
       assert.ok(g.evaluate(puzzle, g.positions(puzzle, puzzle.initial)).count > 0);
+      if (name.startsWith('corridor-')) {
+        t.mock.method(globalThis.JiexianSolverRelaxation, 'repair', () => assert.fail('unexpected local restarts'));
+        t.mock.method(globalThis.JiexianSolverRelaxation, 'findCompact', () => assert.fail('unexpected compact search'));
+      }
       const result = globalThis.JiexianSolverSearch.search(puzzle, puzzle.initial, prepareExact);
       checkSolution(puzzle, result);
       assert.ok(g.positions(puzzle, result.state).every(([x, y]) =>
@@ -1319,6 +1323,50 @@ test('one witness respects fixed points, mirrors, rotors, independent shared rai
   assert.ok(Math.abs(g.distance(points[7], points[8]) - g.distance(draft.points[7], draft.points[8])) < 1e-8);
   for (let axis = 0; axis < 2; axis++) {
     assert.equal(points[9][axis] + points[10][axis], draft.points[9][axis] + draft.points[10][axis]);
+  }
+});
+
+test('single-control conflict counts match full scans even when both endpoints move', () => {
+  const points = [[100, 100], [300, 300], [290, 300], [300, 100], [100, 300], [200, 200], [210, 200]];
+  const level = g.createLevel({
+    points, edges: [[0, 1], [4, 3], [0, 3], [5, 6], [1, 2]], radius: 10,
+    obstacles: [{ center: [200, 200], r: 18 }, { center: [100, 110], r: 25 }],
+    controls: [g.rotor([0, 1, 3], [200, 200], 0), g.mirror(5, 6, points[5]), g.free(2, points[2])],
+  });
+  for (const state of [level.initial, [[.58], [125, 210], [100, 100]], [[Math.PI], [205, 200], [200, 200]]]) {
+    const placed = g.positions(level, state);
+    const affected = level.controls.map(() => 0);
+    const full = g.evaluate(level, placed, (nodes) => {
+      for (const i of new Set(nodes.map((node) => level.ownership[node]))) if (i !== -1) affected[i]++;
+    });
+    assert.equal(g.countConflicts(level, placed), full.count);
+    affected.forEach((count, i) => assert.equal(g.countConflicts(level, placed, i), count));
+  }
+});
+
+test('incremental replay selects the same moves as exhaustive scoring in every mode', () => {
+  for (const mode of Object.keys(puzzles.modes)) {
+    const level = puzzles.generate(2026, 'hard', 16, mode);
+    const initial = g.copy(level.initial), goal = g.copy(level.witness);
+    const state = g.copy(initial);
+    for (const move of g.planTo(level, level.initial, level.witness)) {
+      const candidates = [];
+      for (const [index, control] of level.controls.entries()) {
+        const value = goal[index];
+        if (value.every((x, axis) => x === state[index][axis])) continue;
+        const trial = state.slice();
+        trial[index] = value;
+        const remaining = g.evaluate(level, g.positions(level, trial)).count;
+        candidates.push({ index, value, remaining, length: g.moveDistance(control, state[index], value) });
+      }
+      candidates.sort((a, b) => a.remaining - b.remaining || a.length - b.length);
+      assert.deepEqual(move, candidates[0], mode);
+      state[move.index] = move.value;
+    }
+    assert.deepEqual(state, goal, mode);
+    assert.deepEqual(level.initial, initial);
+    assert.deepEqual(level.witness, goal);
+    assert.deepEqual(g.planTo(level, goal, goal), []);
   }
 });
 

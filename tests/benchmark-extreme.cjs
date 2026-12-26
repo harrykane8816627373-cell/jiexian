@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
@@ -60,7 +61,8 @@ if (values.child) {
     const replay = g.copy(puzzle.initial);
     for (const { index, value } of g.planTo(puzzle, puzzle.initial, result.state)) replay[index] = value;
     assert.deepEqual(replay, result.state);
-    console.log(`solved ${elapsed.toFixed(1)} ms, length ${g.totalLength(puzzle, points).toFixed(2)}`);
+    const digest = createHash('sha256').update(JSON.stringify(result.state)).digest('hex').slice(0, 16);
+    console.log(`solved ${elapsed.toFixed(1)} ms, length ${g.totalLength(puzzle, points).toFixed(2)}, result ${digest}`);
   } else {
     console.log(`${result.status} ${elapsed.toFixed(1)} ms`);
     process.exitCode = 1;
