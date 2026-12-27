@@ -2,11 +2,11 @@
 
 一款空间益智游戏。拖动节点消除连线冲突，也可以自己设计棋盘，挑战更短的总线长。
 
-[GitHub Pages 在线试玩](https://harrykane8816627373-cell.github.io/jiexian/) · [Pagelet 镜像](https://jiexian.pagelet.host/) · [求解器与基准](./SOLVER.md)
+[GitHub Pages 在线试玩](https://harrykane8816627373-cell.github.io/jiexian/) · [Pagelet 镜像](https://jiexian.pagelet.host/) · [求解原理](./SOLVER.md) · [性能对比](./SOLVER.md#搜索与回放性能) · [自动测试](https://github.com/harrykane8816627373-cell/jiexian/actions/workflows/solver.yml)
 
 ## 本次更新
 
-求解器可沿四边回路重新布置图的两侧，解开此前超时的 26 点、36 边、8 圆干扰棋盘及其水平镜像。九个极端用例均在完整禁行区下达到零冲突，并通过移动回放。[复现方法与计时口径](./SOLVER.md#极端棋盘基准)
+多个禁行圆堵住通道时，求解器会更早尝试沿四边回路重排棋盘。普通题的一键求解和线长优化在试移单个控制组时，只重算受影响的冲突。九个极端用例均在原始禁行圆半径下达到零冲突，并通过移动回放。[查看新旧版本对比](./SOLVER.md#搜索与回放性能)
 
 ## 玩法
 
@@ -30,13 +30,32 @@
 
 普通求解结合局部修补、平面重排与活动范围分析。多条边同时触碰禁行圆时，优先联动调整端点。几何搜索仍未判定时，由后台 Worker 调用 Z3。最短总线长从已通过校验的布局出发，迭代缩短并报告当前上界与可证明的全局下界。约束推导、完备性条件和基准命令见[自定义题的全局求解](./SOLVER.md)。
 
-`engine.js` 计算节点位置、检测几何冲突并编排求解步骤。`puzzles.js` 生成可解的随机布局，并从 `planarity.js` 取得自定义题的平面嵌入。`game.js` 负责渲染、输入、计时和存档。平面性检测与增广的部分实现改编自 [NetworkX 3.5](https://github.com/networkx/networkx/tree/networkx-3.5)，许可见 [NETWORKX-LICENSE.txt](./NETWORKX-LICENSE.txt)。GitHub Pages 使用 `main` 分支根目录。
+## 代码导航
 
-## 测试与发布
+| 想查看的功能 | 入口 |
+| --- | --- |
+| 界面、编辑器与存档 | [game.js](./game.js)、[editor-mechanisms.js](./editor-mechanisms.js) |
+| 出题、平面嵌入与回放 | [puzzles.js](./puzzles.js)、[planarity.js](./planarity.js)、[engine.js](./engine.js) |
+| 搜索顺序、通道重排与几何修补 | [solver-search.js](./solver-search.js)、[solver-relaxation.js](./solver-relaxation.js) |
+| 后台求解、全局判定与线长优化 | [solver-worker.js](./solver-worker.js)、[exact-solver.js](./exact-solver.js)、[solver-length.js](./solver-length.js) |
+| 回归用例与基准棋盘 | [测试入口](./tests/solver.test.js)、[棋盘样例](./tests/fixtures/) |
 
-- `node --test tests/solver.test.js` 运行求解和回放回归测试。
-- `node tests/benchmark-layouts.cjs` 在五个固定棋盘上测量局部修补、通道重排和线长优化，输出耗时中位数、总线长和最终坐标摘要。[复现版本对比](./SOLVER.md#布局搜索与线长优化)
-- `node tests/benchmark-layouts.cjs --extended` 加测七种随机出题模式、镜像棋盘和精确判定，共 46 个固定用例。
-- `node tests/benchmark-extreme.cjs` 在独立进程中测量强扰动的禁行区棋盘，验证原半径下的零冲突与回放，并记录精确判定和超时。[极端棋盘基准](./SOLVER.md#极端棋盘基准)
-- `node tests/benchmark-solver.cjs --crossing` 测量这类只有一对交叉但需要重排全图的棋盘。`--neighborhood` 和 `--block` 测量窄禁行通道。`--algebra` 测量星盘净距判定。`--breakout` 测量截图重建棋盘。
-- 将待发布提交推送到 GitHub 后，运行 `node scripts/package-pagelet.cjs ../jiexian-pagelet`。将生成目录或其内容的 ZIP 交给 Pagelet，ZIP 根目录须包含 `index.html`。包内的 Worker 从该 GitHub 提交读取 WASM 并校验 SHA-256。
+## 测试与基准
+
+使用 Node.js 24 在项目根目录运行，无需安装 npm 依赖。推送到 `main` 或提交拉取请求时，GitHub Actions 会运行回归测试，并对扩展用例各预热一次、再测一次，检查结果是否稳定。
+
+| 命令 | 检查内容 |
+| --- | --- |
+| `node --test tests/solver.test.js` | 求解、无解判定、间距、线长上下界与逐步回放 |
+| `node tests/benchmark-layouts.cjs` | 局部修补、通道重排和线长优化的五个固定棋盘 |
+| `node tests/benchmark-layouts.cjs --extended` | 共 46 个固定用例，覆盖七种模式、镜像与精确判定 |
+| `node tests/benchmark-extreme.cjs` | 九个[极端棋盘](./SOLVER.md#极端棋盘基准)，每例独立进程，默认限时 20 秒 |
+| `node tests/benchmark-solver.cjs --crossing` | 与历史提交比较单对交叉的整图重排，其他选项见[专项基准](./SOLVER.md#专项基准) |
+
+## 发布与许可
+
+GitHub Pages 使用 `main` 分支根目录。更新浏览器脚本时，请同步修改 `index.html` 和 `solver-worker.js` 中对应的版本号。更新 Worker 时，也要修改 `game.js` 中的 Worker 地址和页面引用的 `game.js` 版本号。
+
+发布到 Pagelet 时，先将待发布提交推送到 GitHub，再运行 `node scripts/package-pagelet.cjs ../jiexian-pagelet`。将生成目录或其内容的 ZIP 交给 Pagelet，ZIP 根目录须包含 `index.html`。包内的 Worker 从该 GitHub 提交读取 WASM 并校验 SHA-256。
+
+平面性检测与增广的部分实现改编自 [NetworkX 3.5](https://github.com/networkx/networkx/tree/networkx-3.5)，许可见 [NETWORKX-LICENSE.txt](./NETWORKX-LICENSE.txt)。Z3 的版本、来源与许可见 [vendor 说明](./vendor/README.md)。

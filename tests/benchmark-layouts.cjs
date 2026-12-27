@@ -6,10 +6,10 @@ const { join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 const { readFileSync } = require('node:fs');
 const { gunzipSync } = require('node:zlib');
-const { mixedScreenshotDraft } = require('./repair-fixture.cjs');
-const { near24ScreenshotDraft, lengthScreenshotDraft, lengthScreenshotWrappedLayout } = require('./obstacle-cluster-fixture.cjs');
-const { node19Draft, interruptedNode19Draft } = require('./node19-fixture.cjs');
-const { rotorChord } = require('./orbit-fixture.cjs');
+const { mixedScreenshotDraft } = require('./fixtures/repair.cjs');
+const { near24ScreenshotDraft, lengthScreenshotDraft, lengthScreenshotWrappedLayout } = require('./fixtures/obstacle-cluster.cjs');
+const { node19Draft, interruptedNode19Draft } = require('./fixtures/node19.cjs');
+const { rotorChord } = require('./fixtures/orbit.cjs');
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   root: { type: 'string', default: join(__dirname, '..') },
@@ -18,11 +18,7 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: {
 } });
 const runs = Number(values.runs);
 assert.ok(Number.isSafeInteger(runs) && runs > 0, '--runs must be a positive integer');
-for (const name of ['engine', 'planarity', 'solver-contact-repair', 'solver-obstacle-corridors',
-  'solver-coupled-repair', 'solver-repair', 'solver-obstacles', 'puzzles', 'solver-search', 'solver-relaxation',
-  'solver-breakout', 'solver-tracks', 'solver-regions', 'solver-geometry', 'exact-solver', 'solver-length']) {
-  require(join(resolve(values.root), name + '.js'));
-}
+require('./load-solver.cjs')(resolve(values.root));
 const g = globalThis.Jiexian;
 const puzzles = globalThis.JiexianPuzzles;
 const exact = globalThis.JiexianExact;

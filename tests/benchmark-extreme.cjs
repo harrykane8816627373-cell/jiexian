@@ -7,8 +7,8 @@ const { readFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { parseArgs } = require('node:util');
 const { gunzipSync } = require('node:zlib');
-const { extremeCases, recoveryCases, extremeDraft } = require('./extreme-fixture.cjs');
-const { denseContactCases } = require('./clearance-fixture.cjs');
+const { extremeCases, recoveryCases, extremeDraft } = require('./fixtures/extreme.cjs');
+const { denseContactCases } = require('./fixtures/clearance.cjs');
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   root: { type: 'string', default: join(__dirname, '..') },
@@ -22,9 +22,7 @@ const selected = positionals.length ? positionals : recoveryCases;
 for (const name of selected) assert.ok(extremeCases.has(name) || denseContactCases.has(name), 'Unknown benchmark case: ' + name);
 
 if (values.child) {
-  for (const module of ['engine', 'planarity', 'solver-contact-repair', 'solver-obstacle-corridors', 'solver-coupled-repair',
-    'solver-repair', 'solver-obstacles', 'puzzles', 'solver-search', 'solver-relaxation', 'solver-breakout', 'solver-tracks',
-    'solver-regions', 'solver-geometry', 'exact-solver']) require(join(root, module + '.js'));
+  require('./load-solver.cjs')(root);
   const g = globalThis.Jiexian;
   const name = selected[0], seeded = denseContactCases.get(name);
   const puzzle = seeded ? seeded(g) : globalThis.JiexianPuzzles.solveDraft(extremeDraft(g, name)).puzzle;

@@ -1,0 +1,14 @@
+# Local profiling, test runs and browser output
+*.cpuprofile
+*.log
+coverage/
+.playwright-cli/
+output/playwright/
+
+# Local dependencies and packaging
+node_modules/
+/jiexian-pagelet/
+/jiexian-pagelet.zip
+
+.DS_Store
+Thumbs.db

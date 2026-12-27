@@ -1,7 +1,7 @@
 'use strict';
 
-const { interruptedNode19Draft } = require('./node19-fixture.cjs');
-const { eightDiskCorridorDraft } = require('./eight-corridor-fixture.cjs');
+const { interruptedNode19Draft } = require('./node19.cjs');
+const { eightDiskCorridorDraft } = require('./eight-corridor.cjs');
 
 function perturb(g, draft, strength, seed) {
   const renumber = seed % 2 === 1;

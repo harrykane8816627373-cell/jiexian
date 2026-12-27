@@ -1,0 +1,26 @@
+name: Solver regression
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  solver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check solving, proofs and replay
+        run: node --test tests/solver.test.js
+      - name: Check all modes and deterministic results
+        run: node tests/benchmark-layouts.cjs --extended --runs 1

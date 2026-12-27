@@ -4,12 +4,12 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const { runInNewContext, runInThisContext } = require('node:vm');
 const { gunzipSync } = require('node:zlib');
 const { screenshotDraft, coupledScreenshotDraft, mixedScreenshotDraft, contactScreenshotDraft, perturbedContactDraft, corridorScreenshotDraft } =
-  require('./repair-fixture.cjs');
-const { portraitDrafts } = require('./portrait-fixture.cjs');
-const { rotorChord } = require('./orbit-fixture.cjs');
-const { corridorLevel } = require('./clearance-fixture.cjs');
-const { crossingScreenshotDraft, crossingAndClearanceScreenshotDraft } = require('./crossing-fixture.cjs');
-const { obstacleClusterScreenshotDraft, maxObstacleClusterDrafts, near24ScreenshotDraft } = require('./obstacle-cluster-fixture.cjs');
+  require('./fixtures/repair.cjs');
+const { portraitDrafts } = require('./fixtures/portrait.cjs');
+const { rotorChord } = require('./fixtures/orbit.cjs');
+const { corridorLevel } = require('./fixtures/clearance.cjs');
+const { crossingScreenshotDraft, crossingAndClearanceScreenshotDraft } = require('./fixtures/crossing.cjs');
+const { obstacleClusterScreenshotDraft, maxObstacleClusterDrafts, near24ScreenshotDraft } = require('./fixtures/obstacle-cluster.cjs');
 
 const repo = path.join(__dirname, '..');
 const parallel = process.argv.includes('--parallel');
