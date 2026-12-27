@@ -261,14 +261,14 @@
       if (!length) continue;
       const dx = (b[0] - a[0]) / length;
       const dy = (b[1] - a[1]) / length;
-      directions[i].push([dx, dy]);
-      directions[j].push([-dx, -dy]);
+      directions[i].push(dx, dy);
+      directions[j].push(-dx, -dy);
     }
     for (const rays of directions) {
-      for (let i = 0; i < rays.length; i++) {
-        const [x, y] = rays[i];
-        for (let j = 0; j < i; j++) {
-          const [u, v] = rays[j];
+      for (let i = 0; i < rays.length; i += 2) {
+        const x = rays[i], y = rays[i + 1];
+        for (let j = 0; j < i; j += 2) {
+          const u = rays[j], v = rays[j + 1];
           if (Math.abs(x - u) >= 2 * readableHalfAngle || Math.abs(y - v) >= 2 * readableHalfAngle) continue;
           addGap(Math.hypot(x - u, y - v) / 2 / readableHalfAngle);
         }
@@ -296,9 +296,8 @@
         let best = goal[i];
         for (const value of nearbyValues(control, best, step)) {
           placeControl(level, control, value, points);
-          if (countConflicts(level, points, clear ? i : undefined)) continue;
           const cost = layoutPenalty(level, points, penalty - eps);
-          if (cost >= penalty - eps) continue;
+          if (cost >= penalty - eps || countConflicts(level, points, clear ? i : undefined)) continue;
           best = value;
           penalty = cost;
           clear = true;
