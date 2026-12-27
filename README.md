@@ -2,11 +2,11 @@
 
 一款空间益智游戏。拖动节点消除连线冲突，也可以自己设计棋盘，挑战更短的总线长。
 
-[GitHub Pages 在线试玩](https://harrykane8816627373-cell.github.io/jiexian/) · [Pagelet 镜像](https://jiexian.pagelet.host/) · [求解原理](./SOLVER.md) · [性能对比](./SOLVER.md#搜索与回放性能) · [自动测试](https://github.com/harrykane8816627373-cell/jiexian/actions/workflows/solver.yml)
+[GitHub Pages 在线试玩](https://harrykane8816627373-cell.github.io/jiexian/) · [Pagelet 镜像](https://jiexian.pagelet.host/) · [求解原理](./SOLVER.md) · [性能对比](./SOLVER.md#八个用例的交替复测) · [自动测试](https://github.com/harrykane8816627373-cell/jiexian/actions/workflows/solver.yml)
 
 ## 本次更新
 
-多个禁行圆堵住通道时，求解器会更早尝试沿四边回路重排棋盘。普通题的一键求解和线长优化在试移单个控制组时，只重算受影响的冲突。九个极端用例均在原始禁行圆半径下达到零冲突，并通过移动回放。[查看新旧版本对比](./SOLVER.md#搜索与回放性能)
+上次计时升高的 8 个用例，本次与 `e9a2738` 交替复测时中位耗时均下降。四个通道和边界带用例减少了 17%–48%。相切星盘能直接找到唯一可行的 180° 位置，耗时从 26.78 毫秒降到 0.12 毫秒。46 个扩展用例的求解结果全部保持一致。[查看逐题数据与复测方法](./SOLVER.md#八个用例的交替复测)
 
 ## 玩法
 
@@ -49,6 +49,7 @@
 | `node --test tests/solver.test.js` | 求解、无解判定、间距、线长上下界与逐步回放 |
 | `node tests/benchmark-layouts.cjs` | 局部修补、通道重排和线长优化的五个固定棋盘 |
 | `node tests/benchmark-layouts.cjs --extended` | 共 46 个固定用例，覆盖七种模式、镜像与精确判定 |
+| `node tests/compare-layouts.cjs --baseline ../jiexian-e9a2738 --pairs 8` | [准备上一版工作树](./SOLVER.md#八个用例的交替复测)后交替测量两版，核对每题结果 |
 | `node tests/benchmark-extreme.cjs` | 九个[极端棋盘](./SOLVER.md#极端棋盘基准)，每例独立进程，默认限时 20 秒 |
 | `node tests/benchmark-solver.cjs --crossing` | 与历史提交比较单对交叉的整图重排，其他选项见[专项基准](./SOLVER.md#专项基准) |
 

@@ -33,77 +33,134 @@
     return gap;
   }
 
-  function residuals(records, points, add, limit = Infinity, active) {
+  // A list is immutable throughout one search. Flatten probe indices and
+  // group consecutive constraints on the same point or directed edge. The
+  // original order is significant for both summation and candidate ties.
+  const schedules = new WeakMap();
+  function schedule(records) {
+    let cached = schedules.get(records);
+    if (cached) return cached;
+    const groups = [], probe = new Int32Array(records.length), reach = new Float64Array(records.length);
+    let group;
+    for (let row = 0; row < records.length; row++) {
+      const { kind, vertices, distance } = records[row];
+      const i = vertices[0], j = kind === 'distance' ? -1 : vertices[1];
+      if (!group || group.i !== i || group.j !== j || group.kind !== kind) {
+        group = { kind, i, j, start: row, end: row };
+        groups.push(group);
+      }
+      group.end++;
+      if (kind === 'distance' || kind === 'segment') {
+        probe[row] = vertices[kind === 'distance' ? 1 : 2];
+        reach[row] = distance + .15;
+      }
+    }
+    cached = { groups, probe, reach };
+    schedules.set(records, cached);
+    return cached;
+  }
+
+  function residuals(records, points, limit = Infinity, active) {
+    const { groups, probe, reach } = schedule(records);
     let cost = 0;
-    const firstSide = add && {}, secondSide = add && {};
-    for (const record of records) {
-      const { kind, vertices, distance } = record;
-      const i = vertices[0], j = vertices[1];
-      const a = points[i], b = points[j];
-      let deficit;
-      if (kind === 'short') {
-        const x = a[0] - b[0], y = a[1] - b[1];
-        if (x * x + y * y <= distance * distance) continue;
-        const length = Math.hypot(x, y);
-        deficit = length - distance;
-        if (deficit <= 0) continue;
-        add?.(deficit, [x / length, y / length], [[i, -1], [j, 1]]);
-      } else if (kind === 'distance') {
-        const x = a[0] - b[0], y = a[1] - b[1];
-        const squared = x * x + y * y, reach = distance + .15;
-        if (squared >= reach * reach) continue;
-        const length = Math.sqrt(squared);
-        deficit = reach - length;
-        if (deficit <= 0) continue;
-        add?.(deficit, length ? [x / length, y / length] : [1, 0], [[i, 1], [j, -1]]);
-      } else if (kind === 'segment') {
-        const k = vertices[2], p = points[k];
-        const dx = b[0] - a[0], dy = b[1] - a[1], squared = dx * dx + dy * dy;
-        const px = p[0] - a[0], py = p[1] - a[1];
-        const t = squared ? g.clamp((px * dx + py * dy) / squared, 0, 1) : 0;
-        const x = px - t * dx, y = py - t * dy;
-        const gapSquared = x * x + y * y, reach = distance + .15;
-        if (gapSquared >= reach * reach) continue;
-        const length = Math.sqrt(gapSquared);
-        deficit = reach - length;
-        if (deficit <= 0) continue;
-        if (add) {
-          let normal = length > 1e-10 ? [x / length, y / length] : [1, 0];
-          // At distance zero a tangent step may leave the point on the segment.
-          if (length <= 1e-10 && squared) {
-            const inverseLength = (dx < 0 || dx === 0 && dy < 0 ? -1 : 1) / Math.sqrt(squared);
-            normal = [-dy * inverseLength, dx * inverseLength];
-          }
-          add(deficit, normal, [[i, t - 1], [j, -t], [k, 1]]);
+    for (const { kind, i, j, start, end } of groups) {
+      const a = points[i], ax = a[0], ay = a[1];
+      if (kind === 'distance') {
+        for (let row = start; row < end; row++) {
+          const b = points[probe[row]], x = ax - b[0], y = ay - b[1];
+          const squared = x * x + y * y, d = reach[row];
+          if (squared >= d * d) continue;
+          const length = Math.sqrt(squared), deficit = d - length;
+          if (deficit <= 0) continue;
+          if (active) active.push(records[row], deficit, x, y, length, 0);
+          cost += deficit * deficit;
+          if (cost >= limit) return cost;
+        }
+        continue;
+      }
+      const b = points[j], dx = b[0] - ax, dy = b[1] - ay;
+      if (kind === 'segment') {
+        const squared = dx * dx + dy * dy;
+        for (let row = start; row < end; row++) {
+          const p = points[probe[row]], px = p[0] - ax, py = p[1] - ay;
+          const t = squared ? g.clamp((px * dx + py * dy) / squared, 0, 1) : 0;
+          const x = px - t * dx, y = py - t * dy;
+          const gapSquared = x * x + y * y, d = reach[row];
+          if (gapSquared >= d * d) continue;
+          const length = Math.sqrt(gapSquared), deficit = d - length;
+          if (deficit <= 0) continue;
+          if (active) active.push(records[row], deficit, x, y, length, t);
+          cost += deficit * deficit;
+          if (cost >= limit) return cost;
+        }
+      } else if (kind === 'short') {
+        for (let row = start; row < end; row++) {
+          const { distance } = records[row];
+          if (dx * dx + dy * dy <= distance * distance) continue;
+          const length = Math.hypot(dx, dy), deficit = length - distance;
+          if (deficit <= 0) continue;
+          if (active) active.push(records[row], deficit, -dx, -dy, length, 0);
+          cost += deficit * deficit;
+          if (cost >= limit) return cost;
         }
       } else {
-        const k = vertices[2], l = vertices[3];
-        const c = points[k], d = points[l];
-        const first = sideGap(a, b, c, d, i, j, k, l, firstSide);
-        if (first >= crossingGap) continue;
-        const second = sideGap(c, d, a, b, k, l, i, j, secondSide);
-        if (second >= crossingGap) continue;
-        deficit = crossingGap - Math.max(first, second);
-        if (add) {
-          const { normal, terms } = first >= second ? firstSide : secondSide;
-          add(deficit, normal, terms);
+        for (let row = start; row < end; row++) {
+          const nodes = records[row].vertices;
+          const c = points[nodes[2]], d = points[nodes[3]];
+          const first = sideGap(a, b, c, d);
+          if (first >= crossingGap) continue;
+          const second = sideGap(c, d, a, b);
+          if (second >= crossingGap) continue;
+          const deficit = crossingGap - Math.max(first, second);
+          if (active) active.push(records[row], deficit, 0, 0, 0, first >= second ? 0 : 1);
+          cost += deficit * deficit;
+          if (cost >= limit) return cost;
         }
       }
-      if (active) active.push(record);
-      cost += deficit * deficit;
-      if (cost >= limit) break;
     }
     return cost;
   }
 
-  // Store the lower triangle contiguously. Row i has i + 1 entries.
-  const rowStart = (i) => i * (i + 1) / 2;
+  // Only accepted steps need derivative rows. Each contact stores the record,
+  // deficit, displacement, length and projection (or the chosen crossing side).
+  function linearize(active, points, add) {
+    const gradient = {};
+    for (let row = 0; row < active.length; row += 6) {
+      const { kind, vertices } = active[row];
+      const deficit = active[row + 1], length = active[row + 4], t = active[row + 5];
+      const i = vertices[0], j = vertices[1], k = vertices[2], l = vertices[3];
+      if (kind === 'crossing') {
+        if (t) sideGap(points[k], points[l], points[i], points[j], k, l, i, j, gradient);
+        else sideGap(points[i], points[j], points[k], points[l], i, j, k, l, gradient);
+        add(deficit, gradient.normal, gradient.terms);
+        continue;
+      }
+      let normal = length ? [active[row + 2] / length, active[row + 3] / length] : [1, 0];
+      if (kind === 'segment') {
+        // A tangent step at zero distance may leave the point on the segment.
+        if (length <= 1e-10) {
+          const dx = points[j][0] - points[i][0], dy = points[j][1] - points[i][1];
+          const squared = dx * dx + dy * dy;
+          if (squared) {
+            const inv = (dx < 0 || dx === 0 && dy < 0 ? -1 : 1) / Math.sqrt(squared);
+            normal = [-dy * inv, dx * inv];
+          } else normal = [1, 0];
+        }
+        add(deficit, normal, [[i, t - 1], [j, -t], [k, 1]]);
+      } else {
+        add(deficit, normal, kind === 'short' ? [[i, -1], [j, 1]] : [[i, 1], [j, -1]]);
+      }
+    }
+  }
+
+  // Store the lower triangle contiguously. At most two rows per board
+  // node (36 nodes) keeps the product well within 32 bits.
+  const rowStart = (i) => (i * (i + 1)) >>> 1;
 
   function solvePositiveDefinite({ matrix, right: rhs }, damping, { lower, right, first }) {
     const n = rhs.length;
     // Factor in scratch space so the undamped system survives rejected steps.
     lower.set(matrix);
-    right.set(rhs);
     for (let i = 0; i < n; i++) {
       const row = rowStart(i);
       // Cholesky cannot fill entries to the left of a row's first nonzero.
@@ -116,12 +173,14 @@
         for (let k = Math.max(start, first[j]); k < j; k++) value -= lower[row + k] * lower[other + k];
         lower[row + j] = i === j ? Math.sqrt(value) : value / lower[other + j];
       }
-      for (let j = start; j < i; j++) right[i] -= lower[row + j] * right[j];
-      right[i] /= lower[row + i];
+      let value = rhs[i];
+      for (let j = start; j < i; j++) value -= lower[row + j] * right[j];
+      right[i] = value / lower[row + i];
     }
     for (let i = n - 1; i >= 0; i--) {
-      for (let j = i + 1; j < n; j++) right[i] -= lower[rowStart(j) + i] * right[j];
-      right[i] /= lower[rowStart(i) + i];
+      let value = right[i];
+      for (let j = i + 1; j < n; j++) value -= lower[rowStart(j) + i] * right[j];
+      right[i] = value / lower[rowStart(i) + i];
     }
     return right;
   }
@@ -218,14 +277,20 @@
     let points = [...g.copy(start), ...obstacles], trial = [...g.copy(start), ...obstacles];
     let damping = .2;
     const active = [];
-    let rows, cost, system;
-    function addRow(deficit, [x, y], terms) {
+    let cost = residuals(records, points, Infinity, active);
+    let rows, system;
+    function addRow(deficit, normal, terms) {
       const support = [], values = [];
-      // Keep coordinate order stable for factorization and skip zero entries
-      // before finding connected components, including fixed nodes and disks.
-      for (const [node, factor] of terms.sort((a, b) => a[0] - b[0])) {
+      // Every gradient has two or three terms. Insert the last term into
+      // the ordered pair without calling a general sort for each contact.
+      if (terms[0][0] > terms[1][0]) [terms[0], terms[1]] = [terms[1], terms[0]];
+      if (terms.length === 3 && terms[1][0] > terms[2][0]) {
+        [terms[1], terms[2]] = [terms[2], terms[1]];
+        if (terms[0][0] > terms[1][0]) [terms[0], terms[1]] = [terms[1], terms[0]];
+      }
+      for (const [node, factor] of terms) {
         if (node >= count || level.ownership[node] === -1) continue;
-        const dx = factor * x, dy = factor * y;
+        const dx = factor * normal[0], dy = factor * normal[1];
         if (dx !== 0) { support.push(2 * node); values.push(dx); }
         if (dy !== 0) { support.push(2 * node + 1); values.push(dy); }
       }
@@ -237,8 +302,8 @@
         rows = [];
         // Accepted trials were scored against every constraint. Only positive
         // deficits contribute derivative rows, in their original order.
-        cost = residuals(i ? active : records, points, addRow);
-        if (cost < 1 && !g.evaluate(level, points.slice(0, count)).count) return { points: points.slice(0, count), count: 0 };
+        if (cost < 1 && !g.hasConflict(level, points.slice(0, count))) return { points: points.slice(0, count), count: 0 };
+        linearize(active, points, addRow);
         if (!rows.length) break;
         system = buildDampedSystem(rows, n);
       }
@@ -267,8 +332,10 @@
         trial[j][1] = g.clamp(points[j][1] + gain * delta[2 * j + 1], top, bottom);
       }
       active.length = 0;
-      if (residuals(records, trial, undefined, cost - 1e-8, active) < cost - 1e-8) {
+      const trialCost = residuals(records, trial, cost - 1e-8, active);
+      if (trialCost < cost - 1e-8) {
         [points, trial] = [trial, points];
+        cost = trialCost;
         rows = undefined;
         damping = Math.max(1e-5, damping / 2);
       } else {
@@ -382,7 +449,7 @@
             const trial = points.slice();
             section.forEach((node, i) => { trial[node] = placed[i]; });
             const limit = ranked[63]?.cost ?? Infinity;
-            const cost = residuals(records, [...trial, ...obstacles], undefined, limit);
+            const cost = residuals(records, [...trial, ...obstacles], limit);
             if (cost >= limit) continue;
             ranked.push({ points: trial, cost });
             ranked.sort((first, last) => first.cost - last.cost);
@@ -471,7 +538,7 @@
         for (const { points, extent } of orientations) {
           const placed = fitDrawing(points, extent, window);
           const limit = ranked[3]?.cost ?? Infinity;
-          const cost = residuals(distanceRecords, [...placed, ...obstacles], undefined, limit);
+          const cost = residuals(distanceRecords, [...placed, ...obstacles], limit);
           if (cost >= limit) continue;
           ranked.push({ points: placed, cost });
           ranked.sort((a, b) => a.cost - b.cost);
@@ -611,8 +678,8 @@
           for (const { frame, nearby } of strips) {
             fitDrawing(shape, extent, frame, trial);
             const limit = ranked[perDrawing - 1]?.cost ?? Infinity;
-            if (limit < Infinity && residuals(nearby, trial, undefined, limit) >= limit) continue;
-            const cost = residuals(records, trial, undefined, limit);
+            if (limit < Infinity && residuals(nearby, trial, limit) >= limit) continue;
+            const cost = residuals(records, trial, limit);
             if (cost >= limit) continue;
             ranked.push({ points: g.copy(trial.slice(0, count)), cost });
             ranked.sort((a, b) => a.cost - b.cost);
@@ -909,7 +976,7 @@
                 const corners = face.map((_, j) => polygon[(i + direction * j + 4) % 4]);
                 const points = fitFace(coords, face, corners);
                 const limit = ranked[47]?.cost ?? Infinity;
-                const cost = residuals(clearanceRecords, [...points, ...obstacles], undefined, limit);
+                const cost = residuals(clearanceRecords, [...points, ...obstacles], limit);
                 if (cost >= limit) continue;
                 ranked.push({ points, cost });
                 ranked.sort((a, b) => a.cost - b.cost);
@@ -1066,7 +1133,7 @@
           for (let i = 0; i < count; i++) trial[i][0] = g.clamp(rotated[i][0] + x, left, right);
           for (const y of vertical) {
             for (let i = 0; i < count; i++) trial[i][1] = g.clamp(rotated[i][1] + y, top, bottom);
-            const cost = residuals(obstacleRecords, trial, undefined, best);
+            const cost = residuals(obstacleRecords, trial, best);
             if (cost >= best) continue;
             best = cost;
             points = trial.slice(0, count).map((point) => [...point]);

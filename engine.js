@@ -148,9 +148,13 @@
     return { count, badEdges, badNodes, badObstacles };
   }
 
+  function hasConflict(level, points, changed) {
+    return countConflicts(level, points, changed, undefined, true) !== 0;
+  }
+
   // With a control index, count only constraints touching one of its members.
   // A pair with two moving sides still counts once, in the usual index order.
-  function countConflicts(level, points, changed, report) {
+  function countConflicts(level, points, changed, report, firstOnly = false) {
     const { nodes: nodeSpacing, nodeEdge, spacing, obstacleGap } = clearances(level);
     const { edges, obstacles, ownership } = level;
     const members = changed === undefined ? null : level.controls[changed].members;
@@ -160,6 +164,7 @@
       for (let j = 0; j < (members ? points.length : i); j++) {
         if (members && j >= i && ownership[j] === changed) continue;
         if (cappedDistance(p, points[j], nodeSpacing) >= nodeSpacing) continue;
+        if (firstOnly) return 1;
         report?.badNodes.add(i);
         report?.badNodes.add(j);
         report?.onConflict?.([i, j], 'nodes');
@@ -169,6 +174,7 @@
         const { center, r } = obstacles[j];
         const limit = r + spacing + obstacleGap;
         if (cappedDistance(p, center, limit) >= limit) continue;
+        if (firstOnly) return 1;
         report?.badNodes.add(i);
         report?.badObstacles.add(j);
         report?.onConflict?.([i], 'node-obstacle', j);
@@ -185,6 +191,7 @@
       for (let n = 0; n < (moving ? points : members).length; n++) {
         const k = moving ? n : members[n], p = points[k];
         if (k === i || k === j || !nearSegmentBounds(p, bounds, nodeEdge) || distanceToSegment(p, a, b) >= nodeEdge) continue;
+        if (firstOnly) return 1;
         report?.badNodes.add(k);
         report?.markEdge(edge);
         report?.onConflict?.([i, j, k], 'node-edge');
@@ -195,6 +202,7 @@
         const { center, r } = obstacles[k];
         const limit = r + obstacleGap;
         if (!nearSegmentBounds(center, bounds, limit) || distanceToSegment(center, a, b) >= limit) continue;
+        if (firstOnly) return 1;
         report?.badObstacles.add(k);
         report?.markEdge(edge);
         report?.onConflict?.([i, j], 'edge-obstacle', k);
@@ -206,6 +214,7 @@
         if (members && other >= edge && (ownership[k] === changed || ownership[l] === changed)) continue;
         if (i === k || i === l || j === k || j === l) continue;
         if (!segmentsCross(a, b, points[k], points[l])) continue;
+        if (firstOnly) return 1;
         report?.markEdge(edge);
         report?.markEdge(other);
         report?.onConflict?.([i, j, k, l], 'crossing');
@@ -285,19 +294,16 @@
     return offsetDirections.map(([x, y]) => normalize(control, [value[0] + x * step, value[1] + y * step]));
   }
 
-  function spreadLayout(level, start, startPenalty) {
-    const goal = copy(start);
-    const points = positions(level, goal);
-    let clear = !countConflicts(level, points);
-    let penalty = startPenalty;
+  function spreadLayout(level, goal, points, penalty) {
+    let clear = !hasConflict(level, points);
     for (const step of [64, 32, 16, 8]) {
       for (const [i, control] of level.controls.entries()) {
-        if (penalty <= eps) return goal;
+        if (penalty <= eps) return { clear, penalty };
         let best = goal[i];
         for (const value of nearbyValues(control, best, step)) {
           placeControl(level, control, value, points);
           const cost = layoutPenalty(level, points, penalty - eps);
-          if (cost >= penalty - eps || countConflicts(level, points, clear ? i : undefined)) continue;
+          if (cost >= penalty - eps || hasConflict(level, points, clear ? i : undefined)) continue;
           best = value;
           penalty = cost;
           clear = true;
@@ -306,20 +312,18 @@
         placeControl(level, control, best, points);
       }
     }
-    return goal;
+    return { clear, penalty };
   }
 
-  function keepPlayerPositions(level, state, goal) {
-    const points = positions(level, goal);
-    const maximumPenalty = layoutPenalty(level, points) + eps;
-    let clear = !countConflicts(level, points);
+  function keepPlayerPositions(level, state, goal, points, { clear, penalty }) {
+    const maximumPenalty = penalty + eps;
     for (const [i, control] of level.controls.entries()) {
       const from = goal[i];
       if (moveDistance(control, from, state[i]) < eps) continue;
       for (const fraction of [1, .5, .25]) {
         const value = mixValue(control, from, state[i], fraction);
         placeControl(level, control, value, points);
-        if (countConflicts(level, points, clear ? i : undefined) || layoutPenalty(level, points, maximumPenalty) > maximumPenalty) continue;
+        if (layoutPenalty(level, points, maximumPenalty) > maximumPenalty || hasConflict(level, points, clear ? i : undefined)) continue;
         goal[i] = value;
         clear = true;
         break;
@@ -331,18 +335,23 @@
   function solve(level, state) {
     if (!level.witness) return [];
     const initial = positions(level, state);
-    const initialPenalty = evaluate(level, initial).count ? Infinity : layoutPenalty(level, initial);
+    const conflicts = countConflicts(level, initial);
+    const initialPenalty = conflicts ? Infinity : layoutPenalty(level, initial);
     if (initialPenalty <= eps) return [];
     let goal;
     if (level.preserveRepair && initialPenalty === Infinity) {
       goal = level.witness;
     } else {
-      const witnessPenalty = layoutPenalty(level, positions(level, level.witness));
-      const start = initialPenalty <= witnessPenalty ? state : level.witness;
-      goal = spreadLayout(level, start, Math.min(initialPenalty, witnessPenalty));
-      if (initialPenalty === Infinity) keepPlayerPositions(level, state, goal);
+      const witness = positions(level, level.witness);
+      const witnessPenalty = layoutPenalty(level, witness);
+      const keep = initialPenalty <= witnessPenalty;
+      goal = copy(keep ? state : level.witness);
+      // placeControl replaces point entries. Keep the original array for replay.
+      const points = keep ? initial.slice() : witness;
+      const spread = spreadLayout(level, goal, points, Math.min(initialPenalty, witnessPenalty));
+      if (conflicts) keepPlayerPositions(level, state, goal, points, spread);
     }
-    return planTo(level, state, goal);
+    return planMoves(level, state, goal, initial, conflicts);
   }
 
   function totalLength(level, points) {
@@ -366,18 +375,22 @@
   }
 
   function planTo(level, state, goal) {
+    return planMoves(level, state, goal);
+  }
+
+  function planMoves(level, state, goal, points, total) {
     const pending = level.controls.map((_, i) => i)
       .filter((i) => state[i].some((coordinate, axis) => coordinate !== goal[i][axis]));
     if (!pending.length) return [];
-    const points = positions(level, state);
-    let total = countConflicts(level, points);
+    points ??= positions(level, state);
+    total ??= countConflicts(level, points);
     const moves = [];
     while (pending.length) {
       let best;
       for (const i of pending) {
         const control = level.controls[i];
         const length = moveDistance(control, state[i], goal[i]);
-        const unchanged = total - countConflicts(level, points, i);
+        const unchanged = total ? total - countConflicts(level, points, i) : 0;
         placeControl(level, control, goal[i], points);
         const remaining = unchanged + countConflicts(level, points, i);
         placeControl(level, control, state[i], points);
@@ -394,6 +407,6 @@
   }
 
   globalThis.Jiexian = { width, height, radius, margin, clamp, copy, distance, distanceToSegment,
-    positions, placeControl, normalize, dragValue, evaluate, countConflicts, mixValue, moveDistance, solve, planTo, totalLength, lengthChallenge, createLevel, cycle, free, mirror, rotor, rail,
+    positions, placeControl, normalize, dragValue, evaluate, countConflicts, hasConflict, mixValue, moveDistance, solve, planTo, totalLength, lengthChallenge, createLevel, cycle, free, mirror, rotor, rail,
     trackPosition, interpolate, layoutPenalty, clearances, segmentsCross };
 })();

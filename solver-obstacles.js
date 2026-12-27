@@ -167,11 +167,11 @@
     const geometry = { ...puzzle, obstacles: [] };
     const verify = (points) => {
       const state = puzzle.controls.map((control) => g.normalize(control, points[control.members[0]]));
-      return g.evaluate(puzzle, g.positions(puzzle, state)).count ? null : state;
+      return g.hasConflict(puzzle, g.positions(puzzle, state)) ? null : state;
     };
     const initial = g.positions(puzzle, current);
     // Moving a valid planar layout together preserves every internal distance and edge crossing test.
-    if (!g.evaluate(geometry, initial).count) {
+    if (!g.hasConflict(geometry, initial)) {
       const result = verify(initial) ?? placeTranslation(initial, puzzle, clearance, verify);
       if (result) return result;
     }
@@ -208,7 +208,7 @@
           const scale = Math.min(minimum * factor, ...bounds.map((range, axis) => length(board[axis]) / length(range)));
           if (scale < minimum) continue;
           const template = points.map((point) => point.map((coordinate) => coordinate * scale));
-          if (g.evaluate(geometry, template).count) continue;
+          if (g.hasConflict(geometry, template)) continue;
           if (translations++ >= 24) return null;
           const result = placeTranslation(template, puzzle, clearance, verify);
           if (result) return result;

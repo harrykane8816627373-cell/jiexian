@@ -6,7 +6,7 @@
   const axes = [[1, 0], [0, 1]];
   const turns = [0, 1, -1, 4, -4, 12, -12, 36, -36, 90, -90, 180].map((angle) => angle * Math.PI / 180);
   const mixedTurns = [0, 1, -1, 4, -4, 12, -12, 36, -36, 180].map((angle) => angle * Math.PI / 180);
-  const dot = ([x, y], [a, b]) => x * a + y * b;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1];
   const subtract = ([x, y], [a, b]) => [x - a, y - b];
   const negate = ([x, y]) => [-x, -y];
 
@@ -127,7 +127,8 @@
       let largest = 0;
       for (const row of rows) {
         const { active, minimum, length, correction } = row;
-        const actual = active.reduce((sum, { index, axis }) => sum + dot(points[index], axis), 0);
+        let actual = 0;
+        for (const { index, axis } of active) actual += dot(points[index], axis);
         row.correction = Math.max(0, correction + (minimum - actual) / length);
         const step = row.correction - correction;
         largest = Math.max(largest, Math.abs(step));

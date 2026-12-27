@@ -690,6 +690,24 @@ test('a rigid chord is obstructed on its entire orbit just below tangency', () =
   checkSolution(tangent, exact(tangent));
 });
 
+test('a single feasible quadrant boundary is found without invoking Z3', () => {
+  for (const [dx, dy] of [[2, 0], [0, 2], [-2, 0], [0, -2]]) {
+    const level = rotorChord(g, 26, 2);
+    level.obstacles[0].center = [450 + dx, 270 + dy];
+    const problem = prepareExact(level, [[.7]]);
+    assert.equal(problem.status, 'solved');
+    checkSolution(level, problem);
+  }
+});
+
+test('an off-axis tangency stays feasible while a smaller gap is obstructed', () => {
+  const level = rotorChord(g, 26, 2);
+  level.obstacles[0].center = [451.2, 271.6];
+  assert.notEqual(prepareExact(level).status, 'unsat');
+  level.obstacles[0].center[1] = 271.5999999;
+  assert.equal(prepareExact(level).status, 'unsat');
+});
+
 test('all rotations of a chord clear a disk tangent to its inner orbit', () => {
   const clear = rotorChord(g, 60, 32);
   assert.equal(prepareExact(clear).status, 'solved');
@@ -1325,7 +1343,11 @@ test('single-control conflict counts match full scans even when both endpoints m
       for (const i of new Set(nodes.map((node) => level.ownership[node]))) if (i !== -1) affected[i]++;
     });
     assert.equal(g.countConflicts(level, placed), full.count);
-    affected.forEach((count, i) => assert.equal(g.countConflicts(level, placed, i), count));
+    assert.equal(g.hasConflict(level, placed), full.count > 0);
+    affected.forEach((count, i) => {
+      assert.equal(g.countConflicts(level, placed, i), count);
+      assert.equal(g.hasConflict(level, placed, i), count > 0);
+    });
   }
 });
 
@@ -1349,6 +1371,13 @@ test('incremental replay selects the same moves as exhaustive scoring in every m
       state[move.index] = move.value;
     }
     assert.deepEqual(state, goal, mode);
+    assert.equal(g.hasConflict(level, g.positions(level, goal)), false, mode);
+    const replay = g.copy(initial);
+    for (const { index, value, remaining } of g.solve(level, level.initial)) {
+      replay[index] = value;
+      assert.equal(g.evaluate(level, g.positions(level, replay)).count, remaining, mode);
+    }
+    assert.equal(g.evaluate(level, g.positions(level, replay)).count, 0, mode);
     assert.deepEqual(level.initial, initial);
     assert.deepEqual(level.witness, goal);
     assert.deepEqual(g.planTo(level, goal, goal), []);

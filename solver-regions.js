@@ -301,6 +301,19 @@
         const remaining = [];
         let removed = false;
         const single = part.controls.length === 1;
+        // Bisection samples interiors. A closed clearance constraint can leave
+        // only the shared endpoint of two quarter-turn charts feasible.
+        // Each chart starts where its predecessor ends, including the wrap.
+        if (single && level.controls[id].kind === 'rotor') {
+          for (const { chart } of model.roots) {
+            const endpoint = [{ chart, ranges: [[0n, 0n]] }];
+            if (classify(endpoint).result > 0) {
+              candidate = endpoint;
+              break;
+            }
+          }
+          if (candidate) break;
+        }
         for (const root of model.roots) {
           const branch = cover([model], [root], classify, () => [0], single ? 160 : 32, single);
           if (branch.candidate) { candidate = branch.candidate; break; }

@@ -48,20 +48,30 @@
 
   function scaledDecimals(values) {
     // Interpret the same shortest decimals used by the exact SMT model.
-    const entries = [...new Set(values)].map((value) => {
+    const integers = new Map(), fractions = [];
+    let places = 6;
+    for (const value of new Set(values)) {
+      if (Number.isSafeInteger(value)) {
+        integers.set(value, BigInt(value));
+        continue;
+      }
       const [mantissa, exponent = '0'] = String(value).split('e');
       const [whole, fraction = ''] = mantissa.split('.');
-      return [value, BigInt(whole + fraction), fraction.length - Number(exponent)];
-    });
-    const places = Math.max(6, ...entries.map((entry) => entry[2]));
-    const integers = new Map(entries.map(([value, digits, fraction]) =>
-      [value, digits * 10n ** BigInt(places - fraction)]));
+      const decimals = fraction.length - Number(exponent);
+      places = Math.max(places, decimals);
+      fractions.push([value, BigInt(whole + fraction), decimals]);
+    }
+    const scale = 10n ** BigInt(places);
+    for (const [value, digits] of integers) integers.set(value, digits * scale);
+    for (const [value, digits, decimals] of fractions) {
+      integers.set(value, digits * 10n ** BigInt(places - decimals));
+    }
     return (value) => integers.get(value);
   }
 
   const boxUnion = (a, b) => a.map(([lo, hi], axis) => [min(lo, b[axis][0]), max(hi, b[axis][1])]);
   const pointBox = (p) => p.map((x) => [x, x]);
-  const axisGaps = (a, b) => a.map(([lo, hi], axis) => max(0n, max(lo - b[axis][1], b[axis][0] - hi)));
+  const axisGap = (a, b) => a[0] > b[1] ? a[0] - b[1] : b[0] > a[1] ? b[0] - a[1] : 0n;
 
   function motionBoxes(level, points, linear, units) {
     const margin = units(g.margin);
@@ -106,6 +116,11 @@
     if (!edgeLimits.length || !level.edges.length) return false;
     const lower = units(g.margin);
     const board = [[lower, units(g.width - g.margin)], [lower, units(g.height - g.margin)]];
+    // An overlapping chain must cover more than the full span on one axis.
+    // Tangencies are playable, so equality cannot certify a barrier.
+    let span = 0n;
+    for (const radius of edgeLimits) span += 2n * units(radius);
+    if (span <= min(board[0][1], board[1][1]) - lower) return false;
     const onBoard = (box) => box.every(([lo, hi], axis) => lo >= board[axis][0] && hi <= board[axis][1]);
     const count = level.points.length;
     const neighbors = Array.from({ length: count }, () => []);
@@ -264,9 +279,9 @@
     const records = [];
     let unsat = false;
     function include(kind, vertices, lhs, rhs, distance) {
-      const gaps = axisGaps(lhs, rhs);
+      const dx = axisGap(lhs[0], rhs[0]), dy = axisGap(lhs[1], rhs[1]);
       const d = distance === undefined ? 0n : units(distance);
-      if (kind === 'crossing' ? gaps.some((gap) => gap > 0n) : norm(gaps) >= square(d)) return;
+      if (kind === 'crossing' ? dx || dy : square(dx) + square(dy) >= square(d)) return;
       const support = [...new Set(vertices.map((i) => owners[i]).filter((i) => i !== -1))];
       const rigid = support.length === 1 && level.controls[support[0]].kind === 'rotor' &&
         vertices.every((i) => owners[i] === support[0]);

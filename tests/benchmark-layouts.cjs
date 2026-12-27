@@ -111,8 +111,7 @@ if (values.extended) {
       edges: [[0, 1], [2, 3]], fixed: [0, 1, 2, 3] }) }));
 }
 
-console.log(`Node ${process.version}, ${process.platform}/${process.arch}, 1 warm-up + ${runs} measured per case`);
-for (const name of positionals.length ? positionals : cases.keys()) {
+function createRunner(name) {
   assert.ok(cases.has(name), 'Unknown benchmark case: ' + name);
   const { level, state, solve, length: optimizeLength, status } = cases.get(name)();
   assert.ok(level, name + ' could not be constructed');
@@ -121,36 +120,43 @@ for (const name of positionals.length ? positionals : cases.keys()) {
   const initialPoints = g.positions(level, start);
   const initialLength = g.totalLength(level, initialPoints);
   assert.equal(g.evaluate(level, initialPoints).count === 0, Boolean(optimizeLength));
-  const samples = [];
-  let reference, length;
-  for (let run = 0; run <= runs; run++) {
+  let reference;
+  return function run() {
     const begin = performance.now();
     const result = solve(level, start);
     const elapsed = performance.now() - begin;
-    if (run) samples.push(elapsed);
-
     if (optimizeLength) assert.ok(['length-best', 'length-proven'].includes(result.status));
     else assert.equal(result.status, status, name + ' returned an unexpected status');
     assert.deepEqual(start, original);
-    if (result.status === 'unsat') continue;
+    if (result.status === 'unsat') return { elapsed, detail: 'unsat' };
     const points = g.positions(level, result.state);
     assert.ok(points.every((p) => p.every(Number.isFinite)));
     assert.equal(g.evaluate(level, points).count, 0);
-    if (!run) {
+    if (!reference) {
       const replay = g.copy(start);
       for (const { index, value } of g.planTo(level, start, result.state)) replay[index] = value;
       assert.deepEqual(replay, result.state);
     }
-    length = g.totalLength(level, points);
+    const length = g.totalLength(level, points);
     if (optimizeLength) assert.ok(length <= initialLength && result.lower <= length && length <= result.upper);
     if (name === 'shorten-loop') assert.ok(length < initialLength);
     const outcome = [result.status, result.state, result.lower, result.upper, result.preserveRepair];
     const digest = createHash('sha256').update(JSON.stringify(outcome)).digest('hex').slice(0, 16);
     reference ??= digest;
     assert.equal(digest, reference, name + ' changed across runs');
-  }
-  samples.sort((a, b) => a - b);
-  const median = (samples[Math.floor((runs - 1) / 2)] + samples[Math.floor(runs / 2)]) / 2;
-  const detail = status === 'unsat' ? 'unsat' : `length ${length.toFixed(4)}, result ${reference}`;
-  console.log(`${name}: ${median.toFixed(3)} ms median, ${detail}`);
+    return { elapsed, detail: `length ${length.toFixed(4)}, result ${reference}` };
+  };
 }
+
+if (require.main === module) {
+  console.log(`Node ${process.version}, ${process.platform}/${process.arch}, 1 warm-up + ${runs} measured per case`);
+  for (const name of positionals.length ? positionals : cases.keys()) {
+    const run = createRunner(name);
+    const { detail } = run();
+    const samples = Array.from({ length: runs }, () => run().elapsed).sort((a, b) => a - b);
+    const median = (samples[Math.floor((runs - 1) / 2)] + samples[Math.floor(runs / 2)]) / 2;
+    console.log(`${name}: ${median.toFixed(3)} ms median, ${detail}`);
+  }
+}
+
+module.exports = { createRunner };
